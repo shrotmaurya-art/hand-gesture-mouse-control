@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Gesture Controller Stable+</title>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+
+<style>
+body { margin:0; background:#111; color:white; font-family:sans-serif; overflow:hidden; }
+#camera { position:fixed; bottom:10px; right:10px; width:200px; height:150px; border-radius:10px; opacity:0.9; }
+#overlay { position:fixed; bottom:10px; right:10px; width:200px; height:150px; pointer-events:none; }
+#status { position:fixed; bottom:170px; right:10px; padding:6px 12px; background:black; border-radius:6px; font-size:14px; }
+</style>
+</head>
+<body>
+
+<video id="camera" autoplay muted playsinline></video>
+<canvas id="overlay"></canvas>
+<div id="status">WS: <span id="ws-status">DISCONNECTED</span> | Gesture: <span id="gesture">---</span></div>
+
+<script>
+const ws = new WebSocket("ws://localhost:8766");
+const statusEl = document.getElementById("ws-status");
+const gestureEl = document.getElementById("gesture");
+
+ws.onopen = () => statusEl.textContent = "CONNECTED";
+ws.onclose = () => statusEl.textContent = "DISCONNECTED";
+ws.onerror = () => statusEl.textContent = "ERROR";
+
+const video = document.getElementById("camera");
+const canvas = document.getElementById("overlay");
+const ctx = canvas.getContext("2d");
+
+canvas.width = 200;
+canvas.height = 150;
+
+const hands = new Hands({
+  locateFile: file => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+});
+
+hands.setOptions({
+  maxNumHands: 1,
+  modelComplexity: 1,
+  minDetectionConfidence: 0.75,
+  minTrackingConfidence: 0.75
+});
+
+let lastSent = 0;
+const SEND_INTERVAL = 33; // ~30 FPS
+
+hands.onResults(results => {
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+    gestureEl.textContent = "NO HAND";
+    return;
+  }
+
+  const lm = results.multiHandLandmarks[0];
+
+  drawConnectors(ctx, lm, HAND_CONNECTIONS, {color:'#00ffcc', lineWidth:2});
+  drawLandmarks(ctx, lm, {color:'#ff0066', lineWidth:1});
+
+  const fingerUp = (tip, pip) => lm[tip].y < lm[pip].y - 0.01;
+  const openPalm = fingerUp(8,6) && fingerUp(12,10) && fingerUp(16,14) && fingerUp(20,18);
+  gestureEl.textContent = openPalm ? "OPEN PALM" : "HAND";
+
+  const now = performance.now();
+  if (now - lastSent < SEND_INTERVAL) return;
+  lastSent = now;
+
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({
+      landmarks: lm.map(p => ({x:p.x, y:p.y, z:p.z})),
+      t: Date.now()
+    }));
+  }
+});
+
+const cameraInstance = new Camera(video, {
+  onFrame: async () => await hands.send({image: video}),
+  width: 640,
+  height: 480
+});
+
+cameraInstance.start();
+</script>
+</body>
+</html>
